@@ -3,6 +3,7 @@
 // Cookies are sent automatically (same origin after rewrite).
 
 import type {
+  GitHubRepoListResponse,
   Project,
   ProjectListResponse,
   Snapshot,
@@ -69,6 +70,12 @@ export const projectsApi = {
 
   delete: (projectId: string) =>
     request<void>(`/projects/${projectId}`, { method: "DELETE" }),
+};
+
+// ─── GitHub ──────────────────────────────────────────────────────────────────
+
+export const githubApi = {
+  listRepos: () => request<GitHubRepoListResponse>("/github/repos"),
 };
 
 // ─── Snapshots ───────────────────────────────────────────────────────────────

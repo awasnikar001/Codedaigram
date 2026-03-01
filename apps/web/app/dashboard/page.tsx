@@ -1,15 +1,26 @@
 // app/dashboard/page.tsx
 import Link from "next/link";
-import { Plus, GitFork } from "lucide-react";
-import { projectsApi } from "@/lib/api-client";
-import { Button } from "@/components/ui/button";
+import { GitFork } from "lucide-react";
+import { cookies } from "next/headers";
 import { NewProjectDialog } from "@/components/new-project-dialog";
 import type { Project } from "@/lib/types";
 
-async function getProjects() {
+const INTERNAL_API_URL =
+  process.env.INTERNAL_API_URL ?? "http://localhost:8000";
+
+async function getProjects(): Promise<Project[]> {
+  const cookieStore = cookies();
+  const token = cookieStore.get("access_token")?.value;
+  if (!token) return [];
+
   try {
-    const res = await projectsApi.list();
-    return res.items;
+    const res = await fetch(`${INTERNAL_API_URL}/api/projects`, {
+      headers: { Cookie: `access_token=${token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.items ?? [];
   } catch {
     return [];
   }

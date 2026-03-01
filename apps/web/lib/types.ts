@@ -37,3 +37,18 @@ export interface ProjectListResponse {
 export interface SnapshotListResponse {
   items: Snapshot[];
 }
+
+export interface GitHubRepo {
+  full_name: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  description: string | null;
+  default_branch: string;
+  language: string | null;
+  pushed_at: string | null;
+}
+
+export interface GitHubRepoListResponse {
+  items: GitHubRepo[];
+}

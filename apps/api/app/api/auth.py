@@ -25,7 +25,7 @@ async def github_login():
     params = (
         f"client_id={settings.github_client_id}"
         f"&scope=read:user,repo"
-        f"&redirect_uri={settings.api_base_url}/api/auth/callback"
+        f"&redirect_uri={settings.frontend_url}/api/auth/callback"
     )
     return RedirectResponse(url=f"{GITHUB_AUTHORIZE_URL}?{params}")
 
@@ -33,12 +33,12 @@ async def github_login():
 @router.get("/callback")
 async def github_callback(
     code: str,
-    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     """
-    GitHub redirects here with ?code=...
-    Exchange code for access_token, upsert user, set JWT cookie.
+    Called server-to-server by the Next.js /api/auth/callback route handler.
+    Exchanges the GitHub OAuth code for a JWT and returns it as JSON.
+    Next.js is responsible for setting the cookie on the browser.
     """
     async with httpx.AsyncClient() as client:
         token_resp = await client.post(
@@ -48,7 +48,7 @@ async def github_callback(
                 "client_id": settings.github_client_id,
                 "client_secret": settings.github_client_secret,
                 "code": code,
-                "redirect_uri": f"{settings.api_base_url}/api/auth/callback",
+                "redirect_uri": f"{settings.frontend_url}/api/auth/callback",
             },
         )
     token_data = token_resp.json()
@@ -98,20 +98,10 @@ async def github_callback(
 
     jwt_token = create_access_token(str(user.id))
 
-    redirect = RedirectResponse(
-        url=f"{settings.frontend_url}/dashboard",
-        status_code=status.HTTP_302_FOUND,
-    )
-    redirect.set_cookie(
-        key="access_token",
-        value=jwt_token,
-        httponly=True,
-        samesite="lax",
-        secure=False,  # set True in production (HTTPS)
-        max_age=settings.jwt_expire_minutes * 60,
-        path="/",
-    )
-    return redirect
+    return {
+        "token": jwt_token,
+        "user": {"id": str(user.id), "login": user.login, "email": user.email},
+    }
 
 
 @router.post("/logout")

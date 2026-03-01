@@ -35,11 +35,12 @@ def create_app() -> FastAPI:
     )
 
     # Routers
-    from app.api import auth, projects, snapshots
+    from app.api import auth, projects, snapshots, github
 
     app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
     app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
     app.include_router(snapshots.router, prefix="/api", tags=["snapshots"])
+    app.include_router(github.router, prefix="/api/github", tags=["github"])
 
     @app.get("/api/health", tags=["health"])
     async def health():

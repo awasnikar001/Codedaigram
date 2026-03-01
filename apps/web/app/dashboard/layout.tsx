@@ -1,12 +1,27 @@
 // app/dashboard/layout.tsx
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { authApi } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
+import type { User } from "@/lib/types";
 
-async function getUser() {
+const INTERNAL_API_URL =
+  process.env.INTERNAL_API_URL ?? "http://localhost:8000";
+
+async function getUser(): Promise<User | null> {
+  // Server components cannot use credentials:"include" — cookies must be
+  // forwarded explicitly from the incoming request headers.
+  const cookieStore = cookies();
+  const token = cookieStore.get("access_token")?.value;
+  if (!token) return null;
+
   try {
-    return await authApi.me();
+    const res = await fetch(`${INTERNAL_API_URL}/api/auth/me`, {
+      headers: { Cookie: `access_token=${token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    return res.json();
   } catch {
     return null;
   }

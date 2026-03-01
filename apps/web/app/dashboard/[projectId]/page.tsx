@@ -1,29 +1,51 @@
 // app/dashboard/[projectId]/page.tsx
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { cookies } from "next/headers";
 import { GitCommit, ChevronLeft } from "lucide-react";
-import { projectsApi, snapshotsApi } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { TriggerSnapshotForm } from "@/components/trigger-snapshot-form";
 import { SnapshotStatusBadge } from "@/components/snapshot-status";
-import type { Snapshot } from "@/lib/types";
+import type { Project, Snapshot } from "@/lib/types";
+
+const INTERNAL_API_URL =
+  process.env.INTERNAL_API_URL ?? "http://localhost:8000";
+
+function getAuthHeader() {
+  const cookieStore = cookies();
+  const token = cookieStore.get("access_token")?.value;
+  return token ? { Cookie: `access_token=${token}` } : {};
+}
 
 interface Props {
   params: { projectId: string };
 }
 
 export default async function ProjectPage({ params }: Props) {
-  let project;
+  const authHeader = getAuthHeader();
+
+  let project: Project;
   try {
-    project = await projectsApi.get(params.projectId);
+    const res = await fetch(
+      `${INTERNAL_API_URL}/api/projects/${params.projectId}`,
+      { headers: authHeader, cache: "no-store" }
+    );
+    if (!res.ok) notFound();
+    project = await res.json();
   } catch {
     notFound();
   }
 
   let snapshots: Snapshot[] = [];
   try {
-    const res = await snapshotsApi.list(params.projectId);
-    snapshots = res.items;
+    const res = await fetch(
+      `${INTERNAL_API_URL}/api/projects/${params.projectId}/snapshots`,
+      { headers: authHeader, cache: "no-store" }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      snapshots = data.items ?? [];
+    }
   } catch {
     // non-critical
   }
