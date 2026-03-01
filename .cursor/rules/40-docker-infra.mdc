@@ -1,0 +1,10 @@
+---
+description: Docker/infra rules
+globs: ["**/Dockerfile", "**/docker-compose.yml", "**/*.yaml", "**/*.yml"]
+alwaysApply: true
+---
+
+- Keep images minimal; multi-stage builds where appropriate.
+- No secrets in Dockerfiles or compose; use env vars and secret managers.
+- Pin major versions for base images and critical deps.
+- Separate services: web, api, worker, db, redis.

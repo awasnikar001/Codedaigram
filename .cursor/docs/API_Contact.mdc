@@ -1,0 +1,256 @@
+---
+alwaysApply: false
+---
+# API Contract — Codebase Map SaaS (V1)
+
+## 1) Conventions
+- Base URL: `/api`
+- All responses are JSON.
+- Dates are ISO-8601 strings.
+- IDs are UUID strings.
+- Pagination can be added later; V1 can return full payloads for medium repos.
+
+Status codes:
+- 200 OK (GET success)
+- 201 Created (POST created)
+- 400 Bad Request (validation)
+- 401 Unauthorized
+- 403 Forbidden
+- 404 Not Found
+- 500 Internal Server Error
+
+---
+
+## 2) Health
+### GET /api/health
+Response 200:
+{
+  "status": "ok"
+}
+
+---
+
+## 3) Projects
+
+### POST /api/projects
+Create a project connected to a GitHub repo.
+
+Request:
+{
+  "repo_provider": "github",
+  "repo_full_name": "org/repo",
+  "default_branch": "main"
+}
+
+Response 201:
+{
+  "id": "uuid",
+  "repo_provider": "github",
+  "repo_full_name": "org/repo",
+  "default_branch": "main",
+  "created_at": "2026-03-01T12:00:00Z"
+}
+
+### GET /api/projects
+Response 200:
+{
+  "items": [
+    {
+      "id": "uuid",
+      "repo_provider": "github",
+      "repo_full_name": "org/repo",
+      "default_branch": "main",
+      "created_at": "..."
+    }
+  ]
+}
+
+### GET /api/projects/{project_id}
+Response 200:
+{
+  "id": "uuid",
+  "repo_provider": "github",
+  "repo_full_name": "org/repo",
+  "default_branch": "main",
+  "created_at": "..."
+}
+
+---
+
+## 4) Snapshots
+
+### POST /api/projects/{project_id}/snapshots
+Create a snapshot job (analysis run) for a specific commit SHA (or branch head).
+
+Request (commit SHA preferred):
+{
+  "commit_sha": "abcdef1234567890",
+  "label": "optional label like 'main@2026-03-01'"
+}
+
+Response 201:
+{
+  "id": "uuid",
+  "project_id": "uuid",
+  "commit_sha": "abcdef1234567890",
+  "status": "queued",
+  "created_at": "..."
+}
+
+### GET /api/projects/{project_id}/snapshots
+Response 200:
+{
+  "items": [
+    {
+      "id": "uuid",
+      "project_id": "uuid",
+      "commit_sha": "abcdef...",
+      "status": "queued|running|completed|failed",
+      "started_at": null,
+      "finished_at": null,
+      "error_message": null
+    }
+  ]
+}
+
+### GET /api/snapshots/{snapshot_id}
+Response 200:
+{
+  "id": "uuid",
+  "project_id": "uuid",
+  "commit_sha": "abcdef...",
+  "status": "queued|running|completed|failed",
+  "started_at": "2026-03-01T12:00:00Z",
+  "finished_at": null,
+  "error_message": null
+}
+
+---
+
+## 5) Graph payloads
+
+### GET /api/snapshots/{snapshot_id}/graph
+Returns nodes and edges for Map View.
+
+Response 200:
+{
+  "snapshot_id": "uuid",
+  "commit_sha": "abcdef...",
+  "nodes": [
+    {
+      "id": "uuid",
+      "type": "file|symbol",
+      "language": "python",
+      "name": "app.py" ,
+      "path": "src/app.py",
+      "start_line": null,
+      "end_line": null,
+      "metrics": {
+        "loc": 120,
+        "complexity": null
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "uuid",
+      "type": "import|contains",
+      "from_node_id": "uuid",
+      "to_node_id": "uuid",
+      "evidence": {
+        "file_path": "src/app.py",
+        "start_line": 3,
+        "end_line": 3,
+        "snippet": "import requests"
+      }
+    }
+  ]
+}
+
+Notes:
+- For non-python files in V1, `metrics` may be absent or minimal.
+- Evidence must exist for all `import` edges in V1.
+
+---
+
+## 6) Hotspots
+
+### GET /api/snapshots/{snapshot_id}/hotspots
+Response 200:
+{
+  "snapshot_id": "uuid",
+  "entry_candidates": [
+    {
+      "node_id": "uuid",
+      "path": "src/app.py",
+      "reason": "filename heuristic: app.py"
+    }
+  ],
+  "most_connected": [
+    { "node_id": "uuid", "path": "src/core/router.py", "degree": 18 }
+  ],
+  "largest_files": [
+    { "node_id": "uuid", "path": "src/big_module.py", "loc": 2200 }
+  ],
+  "highest_complexity": [
+    { "node_id": "uuid", "path": "src/foo.py", "symbol": "calculate()", "complexity": 21 }
+  ]
+}
+
+Notes:
+- `highest_complexity` can be empty if complexity isn’t implemented yet.
+- `entry_candidates` must be labeled as best-effort.
+
+---
+
+## 7) Dashboard
+
+### GET /api/snapshots/{snapshot_id}/dashboard
+Response 200:
+{
+  "snapshot_id": "uuid",
+  "repo_stats": {
+    "files_total": 120,
+    "python_files_analyzed": 80,
+    "total_loc": 54000
+  },
+  "complexity_summary": {
+    "available": false,
+    "max": null,
+    "avg": null
+  },
+  "refactoring_candidates": [
+    {
+      "node_id": "uuid",
+      "path": "src/big_module.py",
+      "symbol": null,
+      "loc": 2200,
+      "complexity": null,
+      "reason": "High LOC"
+    }
+  ]
+}
+
+---
+
+## 8) Click-to-code (link generation)
+V1 approach:
+- frontend uses fields from API (repo_full_name + commit_sha + path + line range)
+- backend may optionally provide a computed `github_url` for each node/symbol.
+
+If backend provides URL, include in node payload:
+{
+  "github_url": "https://github.com/org/repo/blob/<sha>/src/app.py#L10-L40"
+}
+
+---
+
+## 9) Admin / Debug (optional)
+### GET /api/snapshots/{snapshot_id}/logs
+Return analysis logs (sanitized) for debugging failed snapshots.
+
+Response 200:
+{
+  "snapshot_id": "uuid",
+  "lines": ["..."]
+}

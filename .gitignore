@@ -1,0 +1,49 @@
+# ─── Environment ─────────────────────────────────────────────────────────────
+.env
+*.env.local
+*.env.production
+
+# ─── Python ──────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+
+# ─── Node / Next.js ──────────────────────────────────────────────────────────
+node_modules/
+.next/
+out/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# ─── Docker ──────────────────────────────────────────────────────────────────
+# (docker-compose.yml is intentionally committed)
+
+# ─── IDEs ────────────────────────────────────────────────────────────────────
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ─── Alembic ─────────────────────────────────────────────────────────────────
+# migrations themselves are committed; only exclude local junk
+apps/api/alembic/versions/__pycache__/
+
+# ─── Temp / analysis artifacts ───────────────────────────────────────────────
+tmp/
+*.tmp

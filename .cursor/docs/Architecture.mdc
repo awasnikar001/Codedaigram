@@ -1,0 +1,214 @@
+---
+alwaysApply: true
+---
+# Architecture — Codebase Map SaaS (V1)
+
+## 1) Purpose
+This document describes the V1 system architecture for the Codebase Map SaaS:
+- connect a GitHub repo
+- analyze a snapshot (commit SHA)
+- persist graph + metrics with evidence
+- render maps/hotspots in the web UI
+- click-to-code deep links into GitHub
+
+V1 deep language: Python.
+Other languages: file-level visibility only.
+
+---
+
+## 2) High-level components
+
+### 2.1 Web App (Frontend)
+Responsibilities:
+- authentication UI
+- project + snapshot UI
+- Map View (dependency graph)
+- Details Panel (file + symbols)
+- Hotspots View
+- Dashboard View
+
+Consumes Backend API.
+
+### 2.2 Backend API (FastAPI)
+Responsibilities:
+- auth/session handling (simple V1; can be expanded later)
+- CRUD for Projects and Snapshots
+- serve snapshot graph (nodes/edges)
+- serve hotspots and dashboard metrics
+- generate GitHub deep links using repo + commit SHA + path + line range
+
+### 2.3 Worker / Analyzer (Python)
+Responsibilities:
+- fetch repo at a specific commit SHA (snapshot)
+- run language adapters (V1: Python)
+- build normalized graph model:
+  - nodes (files, symbols)
+  - edges (imports, contains)
+  - metrics (LOC, optional complexity)
+  - evidence for edges (file + line range, optional snippet)
+- persist results to DB
+- update snapshot status (queued → running → completed/failed)
+
+### 2.4 Job Queue (Redis + Celery)
+Responsibilities:
+- run snapshot jobs asynchronously
+- retry transient failures (e.g., network)
+- isolate long-running analysis from API request lifecycle
+
+### 2.5 Database (Postgres)
+Responsibilities:
+- system of record for:
+  - users (if stored)
+  - projects
+  - snapshots
+  - nodes/edges/metrics/evidence
+- supports querying for hotspots and graph payloads
+
+### 2.6 Object storage (Optional in V1)
+If needed for scale:
+- store large raw artifacts (compressed JSON outputs, logs)
+- keep DB lean
+V1 can store only structured results in Postgres.
+
+---
+
+## 3) Data model (V1)
+
+### 3.1 Project
+Fields (minimum):
+- id (uuid)
+- owner_user_id (uuid) OR workspace_id (uuid)
+- repo_provider = "github"
+- repo_full_name (e.g., "org/repo")
+- default_branch
+- created_at
+
+### 3.2 Snapshot
+- id (uuid)
+- project_id (uuid)
+- commit_sha (string)
+- status: queued | running | completed | failed
+- started_at, finished_at
+- error_message (nullable)
+
+### 3.3 Node
+Represents files/modules and symbols (functions/classes).
+- id (uuid)
+- snapshot_id (uuid)
+- type: file | symbol
+- language (e.g., "python")
+- name (for symbol) OR filename (for file)
+- path (repo-relative path)
+- start_line, end_line (nullable for file nodes; required for symbol nodes)
+- metadata (jsonb; optional)
+
+### 3.4 Edge
+Represents relationships.
+V1 edge types:
+- import: file → file (dependency)
+- contains: file → symbol (membership)
+
+Fields:
+- id (uuid)
+- snapshot_id (uuid)
+- type: import | contains
+- from_node_id
+- to_node_id
+- evidence (jsonb) with at least:
+  - file_path (where the evidence exists)
+  - start_line, end_line
+  - snippet (optional; keep short)
+
+### 3.5 Metric
+- id (uuid)
+- snapshot_id
+- scope: repo | file | symbol
+- node_id (nullable if repo scope)
+- key: loc | complexity | ...
+- value: number
+- evidence (jsonb optional; e.g., which function contributed)
+
+---
+
+## 4) Analysis pipeline (end-to-end)
+
+### 4.1 Snapshot creation
+1) User selects repo + branch/commit
+2) Backend creates Snapshot(status=queued)
+3) Backend enqueues Celery job with:
+   - snapshot_id
+   - repo_full_name
+   - commit_sha
+
+### 4.2 Worker job execution
+1) Mark snapshot running (started_at=now)
+2) Fetch repository at commit_sha
+3) Enumerate files, apply ignore rules:
+   - .git, node_modules, venv, dist/build, .next, etc.
+4) Run Python adapter for each *.py file:
+   - parse AST
+   - extract imports + symbol defs + line ranges
+   - compute LOC (required)
+   - compute complexity (optional in V1)
+5) Build graph:
+   - File nodes
+   - Import edges (with evidence)
+   - Symbol nodes
+   - Contains edges (file → symbol)
+6) Persist all nodes/edges/metrics
+7) Compute hotspots:
+   - most connected files (degree)
+   - largest files (LOC)
+   - highest complexity (if available)
+   - entry candidates (heuristics)
+8) Mark snapshot completed (finished_at=now)
+
+### 4.3 Failure handling
+- If cloning fails, parsing fails, or persistence fails:
+  - snapshot status → failed
+  - store error_message (sanitized)
+  - keep partial results only if explicitly designed (default: none)
+
+---
+
+## 5) Language strategy
+
+### V1 (Python deep)
+Guaranteed:
+- file nodes
+- import graph edges + evidence
+- functions/classes with line ranges
+- LOC metrics
+Optional:
+- cyclomatic complexity
+
+### V1 (Other languages shallow)
+- included in file listing / repo tree
+- not included in deep symbol extraction
+- may appear as file nodes (optional), but must be labeled as “basic visibility”
+
+Adapters are designed as plug-ins:
+- `adapters/python_adapter.py` (V1)
+- future: `adapters/ts_adapter.py`, `adapters/java_adapter.py`, etc.
+
+---
+
+## 6) Trust rules (non-negotiable)
+- All dependency edges shown in UI must be evidence-backed.
+- AI must NOT create edges/relationships in V1.
+- If AI summaries are added, they must be clearly labeled as “summary” and never replace the factual graph.
+
+---
+
+## 7) Performance constraints (V1)
+- analysis should complete on “medium repos” without timing out
+- cap graph rendering in UI (cluster by folder/package)
+- progressive disclosure: show aggregated graph first, drill into folders
+
+---
+
+## 8) Security constraints (V1)
+- analyze by commit SHA; keep snapshots immutable
+- do not store repo secrets
+- sanitize logs (no tokens)
+- isolate analysis in containers where possible

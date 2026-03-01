@@ -1,0 +1,433 @@
+---
+alwaysApply: true
+---
+# MVP PRD — Codebase Map SaaS (V1)
+
+## 0) One-line summary
+A web SaaS that connects to a GitHub repository, analyzes a snapshot (commit), and generates interactive diagrams + "what to read first" hotspots, with click-to-code links that open the exact file/lines in GitHub.
+
+---
+
+## 1) Problem
+When joining or reviewing a large codebase, people don't know:
+- where to start reading
+- how modules/files depend on each other
+- what parts are risky/complex
+- what will be impacted by a change
+
+Reading code file-by-file is slow and unstructured.
+
+---
+
+## 2) Users
+### Primary
+- Developers onboarding to an unfamiliar repo
+- Tech leads doing impact analysis / refactoring planning
+
+### Secondary
+- Engineering managers who want high-level visibility
+
+---
+
+## 3) MVP goals (must achieve)
+Within 10 minutes of connecting a repo:
+1) User can view a dependency map of the repo (file/module level).
+2) User can identify "important" areas (entry candidates + hotspots).
+3) User can click a module/function/class and jump to exact code lines in GitHub.
+
+---
+
+## 4) Non-goals (explicitly out of scope for V1)
+- Runtime tracing / actual execution flow in production
+- Multi-language deep semantic analysis (only 1 deep language in V1)
+- AI-generated dependency relationships (AI can summarize only)
+- Full IDE extension (optional later)
+- Local code uploads (GitHub OAuth repo access only in V1)
+
+---
+
+## 5) Scope decisions
+### V1 deep language
+- Python (AST-based, using `ast` stdlib + `radon` for cyclomatic complexity)
+
+### V1 basic visibility for other languages
+- Show in file map + basic stats only
+- No function/class drilldown for non-supported languages
+
+---
+
+## 6) Tech stack (V1 decisions)
+
+| Layer            | Choice                              | Notes                                              |
+|------------------|-------------------------------------|----------------------------------------------------|
+| Frontend         | Next.js (App Router) + TypeScript   | SSR for auth, RSC for data fetching                |
+| UI               | Tailwind CSS + shadcn/ui            | Fast to build polished UI                          |
+| Graph viz        | React Flow                          | Zoom/pan/click, best React graph library           |
+| Backend API      | FastAPI (Python)                    | Same language as analyzer; async; Pydantic schemas |
+| Analyzer/Worker  | Celery (Python)                     | Async analysis jobs; driven by Redis               |
+| Job queue        | Redis                               | Celery broker + result backend                     |
+| Database         | PostgreSQL                          | SQLAlchemy 2.0 (async) + Alembic migrations        |
+| Object storage   | S3-compatible (Cloudflare R2 / AWS) | Optional in V1; store large artifacts if needed    |
+| Auth             | GitHub OAuth App                    | User token scoped; persisted encrypted in DB       |
+| Containerization | Docker + Docker Compose             | All services local; Kubernetes planned for later   |
+
+### Managed services (solo dev recommendation)
+- **DB**: Neon (serverless Postgres) or Supabase
+- **Redis**: Upstash (serverless, pay-per-use)
+- **Storage**: Cloudflare R2 (free egress, S3-compatible)
+- **App hosting**: Railway (runs Docker Compose services; simplest for solo)
+
+---
+
+## 7) Core features (V1)
+
+### 7.1 Authentication + Projects
+- Sign up / login via **GitHub OAuth App**
+- Create Project linked to a GitHub repo
+- Store connected repo metadata per project
+
+**GitHub OAuth specifics:**
+- Scopes required: `read:user`, `repo` (for private repos), `read:org` (optional)
+- After OAuth callback, exchange code for `access_token`
+- **Token must be stored encrypted in the database** — not only in the session cookie. The Celery worker runs asynchronously (after the user's browser session may be closed) and needs to fetch the token from the DB to clone the repo.
+- Token encryption: use AES-256 or Fernet symmetric encryption with a server-side secret.
+
+**Acceptance criteria**
+- User can create a project and see it in Projects list.
+- GitHub token is retrieved by worker from DB when the job runs.
+
+---
+
+### 7.2 Connect GitHub Repo + Snapshots
+User flow:
+1) Select GitHub repo (from user's authorized repos via GitHub API)
+2) Choose branch/commit (default: default branch HEAD)
+3) Create Snapshot (analysis job)
+
+Snapshot states:
+- queued → running → completed OR failed
+
+**Acceptance criteria**
+- User can start analysis and see live status (frontend polls `GET /api/snapshots/{id}`).
+- Completed snapshot is immutable and tied to commit SHA.
+
+---
+
+### 7.3 Analyzer (Python deep support)
+For each Python file:
+- Parse AST (stdlib `ast`)
+- Extract:
+  - imports (for dependency edges)
+  - functions/classes (symbols)
+  - file + symbol line ranges (for click-to-code)
+  - LOC per file/symbol
+  - cyclomatic complexity per function (`radon.complexity`) — **included in V1**
+
+Repo-level:
+- build dependency graph (file/module nodes + import edges)
+- detect cycles (circular dependencies) using `networkx`
+
+**Evidence requirement**
+- Every import edge stores evidence:
+  - importing file path
+  - line number(s) of the import statement
+  - optional short snippet (keep ≤ 120 chars)
+
+**Ignore patterns** (applied before analysis):
+- `.git`, `node_modules`, `venv`, `.venv`, `__pycache__`, `dist`, `build`, `.next`
+
+**Acceptance criteria**
+- Analyzer generates graph nodes+edges for a Python repo.
+- Cycles can be reported if present.
+- Symbols include correct file + line ranges.
+- Complexity is computed and stored per function.
+
+---
+
+### 7.4 Map View (Interactive Dependency Graph)
+Graph:
+- nodes = files/modules (grouped by folder/package)
+- edges = imports/dependencies
+
+Capabilities:
+- zoom/pan
+- search node by name/path
+- filter by folder/package
+- highlight cycles
+- click node → Details Panel
+
+**Details Panel**
+- shows: path, language, LOC
+- lists classes/functions (Python only)
+- each symbol has "Open in GitHub" deep link to line range
+
+**Edge "Why?"**
+- clicking an edge shows evidence import statement location
+
+**Acceptance criteria**
+- User can explore graph, click nodes, and open code in GitHub.
+- Evidence for an edge is visible.
+
+---
+
+### 7.5 Hotspots View ("What should I read first?")
+Provide ranked lists:
+1) Entry candidates (best-effort heuristics):
+   - typical filenames: `app.py`, `main.py`, `wsgi.py`, `asgi.py`, `cli.py`, `manage.py`, etc.
+   - label as "candidates" not guaranteed truth
+2) Most connected modules (highest degree in dependency graph)
+3) Largest files (highest LOC)
+4) Highest complexity functions/files (cyclomatic complexity)
+
+Everything is clickable → opens Module Details Panel + GitHub link.
+
+**Acceptance criteria**
+- Hotspots page exists for each snapshot and is navigable.
+- Clicking an item routes to map + details panel.
+
+---
+
+### 7.6 Dashboard (Quality Overview)
+- Repo stats: total files, Python files analyzed, total LOC
+- Complexity summary: max, average, distribution
+- "Refactoring candidates" table:
+  - file/function, LOC, complexity, link to code
+
+**Acceptance criteria**
+- Dashboard renders from snapshot metrics.
+
+---
+
+## 8) Click-to-code requirements
+- For each file/symbol store:
+  - repo identifier (`repo_full_name`)
+  - commit SHA
+  - file path
+  - `start_line` / `end_line`
+- Generate GitHub permalink: `https://github.com/{repo}/blob/{sha}/{path}#L{start}-L{end}`
+
+---
+
+## 9) Data model (V1)
+
+### User
+- id (uuid)
+- github_id (string, unique)
+- login (string)
+- email (string, nullable)
+- github_token_encrypted (string) — AES/Fernet encrypted OAuth access token
+- created_at
+
+### Project
+- id (uuid)
+- owner_user_id (uuid)
+- repo_provider = "github"
+- repo_full_name (e.g., "org/repo")
+- default_branch
+- created_at
+
+### Snapshot
+- id (uuid)
+- project_id (uuid)
+- commit_sha (string)
+- branch (string, nullable) — branch from which SHA was resolved
+- label (string, nullable) — human-readable label
+- status: queued | running | completed | failed
+- started_at, finished_at
+- error_message (nullable)
+
+### Node
+- id (uuid)
+- snapshot_id (uuid)
+- type: file | symbol
+- language (e.g., "python")
+- name (symbol name or filename)
+- path (repo-relative path)
+- start_line, end_line (nullable for file nodes; required for symbol nodes)
+- metadata (jsonb, optional)
+
+### Edge
+- id (uuid)
+- snapshot_id (uuid)
+- type: import | contains
+- from_node_id (uuid)
+- to_node_id (uuid)
+- evidence (jsonb):
+  - `file_path` (where the import statement is)
+  - `start_line`, `end_line`
+  - `snippet` (optional; ≤ 120 chars)
+
+### Metric
+- id (uuid)
+- snapshot_id (uuid)
+- scope: repo | file | symbol
+- node_id (uuid, nullable if repo scope)
+- key: loc | complexity | degree | ...
+- value (float)
+- evidence (jsonb, optional)
+
+---
+
+## 10) System architecture (V1)
+
+```
+Browser (Next.js)
+    │
+    ▼
+FastAPI (backend API)
+    │
+    ├── PostgreSQL (system of record)
+    └── Redis (Celery broker)
+           │
+           ▼
+       Celery Worker (analyzer)
+           │
+           ├── GitHub API (clone repo at commit SHA)
+           ├── Python AST parser
+           └── PostgreSQL (persist nodes/edges/metrics)
+```
+
+Docker Compose services:
+- `web` — Next.js dev server
+- `api` — FastAPI + uvicorn
+- `worker` — Celery worker (same image as `api`)
+- `db` — PostgreSQL
+- `redis` — Redis
+
+---
+
+## 11) Project folder structure
+
+```
+codedaigram/
+├── docker-compose.yml
+├── .env.example
+│
+├── frontend/                        # Next.js app
+│   ├── app/
+│   │   ├── (auth)/
+│   │   │   ├── login/page.tsx
+│   │   │   └── callback/page.tsx    # GitHub OAuth callback
+│   │   └── dashboard/
+│   │       ├── page.tsx             # projects list
+│   │       └── [projectId]/
+│   │           ├── page.tsx
+│   │           └── snapshots/[snapshotId]/
+│   │               ├── map/page.tsx
+│   │               ├── hotspots/page.tsx
+│   │               └── dashboard/page.tsx
+│   ├── components/
+│   │   ├── graph/                   # React Flow components
+│   │   ├── panels/                  # details panel, hotspot panel
+│   │   └── ui/                      # shadcn components
+│   └── lib/
+│       └── api-client.ts            # typed fetch wrapper for FastAPI
+│
+├── backend/                         # FastAPI app + Celery worker
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── config.py                # pydantic-settings, env vars
+│   │   ├── db.py                    # async engine, session factory
+│   │   ├── api/
+│   │   │   ├── auth.py              # GitHub OAuth exchange + session
+│   │   │   ├── projects.py
+│   │   │   ├── snapshots.py
+│   │   │   ├── graph.py             # nodes/edges retrieval
+│   │   │   ├── hotspots.py
+│   │   │   └── metrics.py
+│   │   ├── models/                  # SQLAlchemy ORM models
+│   │   │   ├── user.py
+│   │   │   ├── project.py
+│   │   │   ├── snapshot.py
+│   │   │   ├── node.py
+│   │   │   ├── edge.py
+│   │   │   └── metric.py
+│   │   ├── schemas/                 # Pydantic request/response schemas
+│   │   └── worker/
+│   │       ├── celery_app.py
+│   │       └── tasks.py             # analyze_snapshot task
+│   │
+│   ├── analyzer/                    # Python AST analyzer (imported by worker)
+│   │   ├── __init__.py
+│   │   ├── clone.py                 # git clone at commit SHA
+│   │   ├── python_adapter.py        # ast parsing, symbol + import extraction
+│   │   ├── graph_builder.py         # build networkx graph, detect cycles
+│   │   ├── metrics.py               # LOC + radon cyclomatic complexity
+│   │   └── hotspots.py              # entry candidate heuristics + ranking
+│   │
+│   ├── alembic/                     # DB migrations
+│   ├── requirements.txt
+│   └── Dockerfile
+│
+└── infra/                           # future: k8s manifests
+```
+
+---
+
+## 12) Build plan (recommended order)
+
+### Phase 1 — Vertical slice (pipeline end-to-end)
+Goal: full pipeline working before any AST analysis is written.
+
+1. Docker Compose: all services running locally (db, redis, api, worker, web)
+2. Backend: GitHub OAuth callback → exchange code → store user + encrypted token in DB
+3. Backend: `POST /api/projects` — create project
+4. Backend: `POST /api/projects/{id}/snapshots` — create snapshot (status: queued), enqueue Celery job
+5. Worker: job picks up snapshot, retrieves GitHub token from DB, clones repo at commit SHA, marks `completed`
+6. Backend: `GET /api/snapshots/{id}` — return current status
+7. Frontend: login → OAuth redirect → callback → dashboard → create project → trigger snapshot → poll status
+
+**Milestone**: user can trigger analysis and see "completed" status. No AST yet.
+
+---
+
+### Phase 2 — Python analyzer
+8. Implement `analyzer/python_adapter.py`: AST parsing, imports, symbols, line ranges
+9. Implement `analyzer/metrics.py`: LOC + cyclomatic complexity via `radon`
+10. Implement `analyzer/graph_builder.py`: build graph, detect cycles with `networkx`
+11. Persist nodes/edges/metrics to DB inside the Celery task
+
+**Milestone**: `GET /api/snapshots/{id}/graph` returns real nodes + edges.
+
+---
+
+### Phase 3 — Map UI
+12. React Flow graph rendering (nodes + edges)
+13. Details Panel (click node → file info + symbols + GitHub link)
+14. Edge "Why?" panel (click edge → evidence)
+15. Search + filter + cycle highlight
+
+**Milestone**: user can explore the dependency graph and click to GitHub.
+
+---
+
+### Phase 4 — Hotspots + Dashboard
+16. Compute hotspot rankings (entry candidates, degree, LOC, complexity)
+17. Hotspots page UI
+18. Dashboard metrics + refactoring candidates table
+
+**Milestone**: user can navigate hotspots and understand repo quality at a glance.
+
+---
+
+## 13) Quality & constraints
+- Must be evidence-backed: edges always show source line(s)
+- Must handle medium repos: apply ignore patterns + file count limits
+- Must show clear snapshot status and errors
+- Analyzer must be deterministic: always tied to a commit SHA
+
+---
+
+## 14) Security & Privacy
+- Do not store repository source code long-term; only store derived metadata (nodes/edges/metrics/evidence snippets ≤ 120 chars)
+- GitHub OAuth tokens must be stored encrypted (AES-256/Fernet) in DB
+- Sanitize all logs — never log tokens or secrets
+- Analyze by commit SHA; snapshots are immutable
+- Isolate analysis in containers (worker is separate from API)
+
+---
+
+## 15) Success metrics (MVP)
+- Time to "first map" < 10 minutes for a typical repo
+- Users click hotspots and open code successfully
+- Users can explain repo structure after using the map

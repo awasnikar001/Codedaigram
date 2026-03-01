@@ -1,0 +1,11 @@
+---
+description: Analyzer rules (repo snapshot, AST parsing, evidence-backed graphs)
+globs: ["apps/analyzer/**/*", "apps/worker/**/*", "**/*.py"]
+alwaysApply: true
+---
+
+- Analyzer must be deterministic: always tie analysis to a commit SHA (snapshot).
+- Persist evidence for every dependency edge (file + line range + snippet when feasible).
+- Never invent relationships with AI. Parsers produce facts; AI may only summarize/label.
+- Keep adapters pluggable per language; Python is “deep support” in V1.
+- Prefer incremental analysis (changed files) when a snapshot is updated.
